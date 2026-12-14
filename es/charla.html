@@ -115,11 +115,41 @@ function bubble(m, i) {
 }
 function render() {
   $('list').innerHTML = '<div class="chip">Hoy · Habla en darija o en español. Sofía te contesta en español y en darija.</div>' + msgs.map(bubble).join('') + (busy ? '<div class="msg her typing"><span></span><span></span><span></span></div>' : '');
-  $('list').querySelectorAll('.play').forEach(b => b.onclick = () => play(+b.dataset.i));
+  $('list').querySelectorAll('.play').forEach(b => b.onclick = () => { prime(); play(+b.dataset.i); });
   $('thread').scrollTop = $('thread').scrollHeight;
 }
 
 // ---------- voice notes (tts) ----------
+// Fallback for iPhone / Safari: the browser's own voices.
+function webTts() {
+  const S = window.speechSynthesis;
+  if (!S || !window.SpeechSynthesisUtterance) return null;
+  let r = 1;
+  const pick = l => { const v = S.getVoices(), low = x => x.lang.replace('_', '-').toLowerCase(); return v.find(x => low(x) === (l === 'es' ? 'es-es' : 'ar-ma')) || v.find(x => low(x).startsWith(l)); };
+  return {
+    web: true,
+    speak(lines, o = {}) {
+      if (o.rate) r = o.rate;
+      S.cancel();
+      const list = lines.filter(ln => ln.language === 'es' || pick(ln.language));
+      return new Promise(res => {
+        if (!list.length) return res();
+        list.forEach((ln, k) => {
+          const u = new SpeechSynthesisUtterance(ln.text);
+          u.lang = ln.language === 'es' ? 'es-ES' : 'ar-MA';
+          const v = pick(ln.language); if (v) u.voice = v;
+          u.rate = r;
+          if (k === list.length - 1) { u.onend = () => res(); u.onerror = () => res(); }
+          S.speak(u);
+        });
+      });
+    },
+    setRate(x) { r = x; },
+    stop() { S.cancel(); }
+  };
+}
+let primed = false;
+function prime() { if (primed || !t || !t.web) return; primed = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (_) {} }
 let playing = -1, prog = 0;
 function play(i) {
   if (!t) return;
@@ -183,6 +213,7 @@ function setGo() {
 $('txt').addEventListener('input', setGo);
 $('f').addEventListener('submit', e => { e.preventDefault(); $('go').click(); });
 $('go').addEventListener('click', () => {
+  prime();
   if (recording) { finishRec(true); return; }
   const typed = $('txt').value.trim();
   if (typed || !d) { sendMine(typed, false); $('txt').value = ''; setGo(); return; }
@@ -216,10 +247,10 @@ render(); setGo();
 const use = window.claude && window.claude.use;
 if (use) {
   use('sample').then(s => { sample = s; });
-  use('tts').then(x => { t = x; render(); });
+  use('tts').then(x => { t = x || webTts(); render(); });
   use('dictation').then(x => {
     d = x;
-    if (!d) { note('🎤 Los audios funcionan en Chrome en el ordenador. Aquí puedes escribir.'); setGo(); return; }
+    if (!d) { note('🎤 F iPhone: cliqui f «Escribe un mensaje» w brek 3la 🎤 dyal clavier bach thder. Sofía ghadi tjawbek b sowt.'); setGo(); return; }
     $('lang').hidden = false; setGo();
     d.onPartial(({ text }) => { if (recording) $('live').textContent = (heard + ' ' + text).trim() || 'Te escucho…'; });
     d.onFinal(({ text }) => { heard += text; if (recording) $('live').textContent = heard.trim(); });
