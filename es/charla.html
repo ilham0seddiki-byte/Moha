@@ -98,6 +98,7 @@ const mmss = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2
 const WELCOME = { who: 'her', es: '¡Hola! Soy Sofía, de Madrid. 😊 ¿Cómo te llamas?', dr: 'Salam! Ana Sofía, mn Madrid. Chno smitek?', drAr: 'السلام! أنا صوفيا، من مدريد. شنو سميتك؟', fix: '', time: now() };
 
 let msgs = [], d = null, t = null, sample = null, rate = 1, lang = 'ar', recording = false, recStart = 0, heard = '', clockTimer = 0, busy = false;
+const recs = {}; let recorder = null, recStream = null, recChunks = [];
 try { msgs = JSON.parse(localStorage.getItem('charla') || '[]'); } catch (_) {}
 if (!msgs.length) msgs = [WELCOME];
 const save = () => { try { localStorage.setItem('charla', JSON.stringify(msgs.slice(-60))); } catch (_) {} };
@@ -107,7 +108,9 @@ const bars = (seed, n = 28) => { let s = seed || 7, out = ''; for (let i = 0; i 
 const estSecs = m => Math.max(2, Math.round(((m.es || '').length + (m.drAr || '').length) / 13));
 function bubble(m, i) {
   if (m.who === 'me') {
-    const v = m.voice ? `<div class="voice"><span class="mic-ico">🎤</span><div class="wave">${bars(i * 31 + 5)}</div><span class="dur">${mmss(m.secs || 1)}</span></div><div class="tx said">${esc(m.text)}</div>` : `<div class="tx">${esc(m.text)}</div>`;
+    const can = (m.aid && recs[m.aid]) || t;
+    const btn = can ? `<button class="play" type="button" data-i="${i}" aria-label="Escuchar mi audio">▶</button>` : `<span class="mic-ico">🎤</span>`;
+    const v = `<div class="voice">${btn}<div class="wave" id="w${i}">${bars(i * 31 + 5)}</div><span class="dur">${mmss(m.secs || Math.max(1, Math.round(m.text.length / 14)))}</span></div><div class="tx ${m.voice ? 'said' : ''}">${esc(m.text)}</div>`;
     return `<div class="msg me">${v}<div class="time">${m.time} ✓✓</div></div>`;
   }
   const player = t ? `<div class="voice"><button class="play" type="button" data-i="${i}" aria-label="Escuchar">▶</button><div class="wave" id="w${i}">${bars(i * 17 + 3)}</div><span class="dur">${mmss(estSecs(m))}</span></div>` : '';
@@ -151,13 +154,38 @@ function webTts() {
 let primed = false;
 function prime() { if (primed || !t || !t.web) return; primed = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (_) {} }
 let playing = -1, prog = 0;
+let cur = null;
+function resetUi(i) {
+  clearInterval(prog);
+  const w = $('w' + i); if (w) [...w.children].forEach(c => c.classList.remove('on'));
+  const b = document.querySelector(`.play[data-i="${i}"]`); if (b) b.textContent = '▶';
+}
+function stopAll() {
+  if (playing < 0) return;
+  const was = playing; playing = -1;
+  if (cur) { cur.pause(); cur = null; }
+  try { t && t.stop(); } catch (_) {}
+  resetUi(was);
+}
 function play(i) {
-  if (!t) return;
-  if (playing === i) { t.stop(); return; }
-  const m = msgs[i]; playing = i;
-  const lines = [{ text: m.es, language: 'es', voice: 'airy', id: 'es' }];
-  if (m.drAr) lines.push({ text: m.drAr, language: 'ar', voice: 'airy', id: 'dr' });
-  const total = estSecs(m) * 1000 / rate, t0 = Date.now();
+  if (playing === i) { stopAll(); return; }
+  stopAll();
+  const m = msgs[i], url = m.aid && recs[m.aid];
+  let total, done;
+  if (url) {
+    const a = new Audio(url); cur = a; a.playbackRate = rate;
+    total = (m.secs || 1) * 1000 / rate;
+    done = new Promise(r => { a.onended = r; a.onerror = r; });
+    a.play().catch(() => {});
+  } else if (t) {
+    const lines = m.who === 'me'
+      ? [{ text: m.text, language: /[\u0600-\u06FF]/.test(m.text) ? 'ar' : 'es', voice: 'glassy', id: 'me' }]
+      : [{ text: m.es, language: 'es', voice: 'airy', id: 'es' }].concat(m.drAr ? [{ text: m.drAr, language: 'ar', voice: 'airy', id: 'dr' }] : []);
+    total = (m.who === 'me' ? Math.max(1, m.text.length / 14) : estSecs(m)) * 1000 / rate;
+    done = t.speak(lines, { rate }).catch(() => {});
+  } else return;
+  playing = i;
+  const t0 = Date.now();
   const btn = document.querySelector(`.play[data-i="${i}"]`); if (btn) btn.textContent = '❚❚';
   clearInterval(prog);
   prog = setInterval(() => {
@@ -165,14 +193,9 @@ function play(i) {
     const k = Math.min(.98, (Date.now() - t0) / total), cells = w.children;
     for (let j = 0; j < cells.length; j++) cells[j].classList.toggle('on', j / cells.length < k);
   }, 120);
-  t.speak(lines, { rate }).catch(() => {}).finally(() => {
-    if (playing !== i) return;
-    playing = -1; clearInterval(prog);
-    const w = $('w' + i); if (w) [...w.children].forEach(c => c.classList.remove('on'));
-    const b = document.querySelector(`.play[data-i="${i}"]`); if (b) b.textContent = '▶';
-  });
+  done.finally(() => { if (playing !== i) return; playing = -1; cur = null; resetUi(i); });
 }
-$('rate').onclick = () => { rate = rate === 1 ? .8 : 1; $('rate').textContent = rate === 1 ? '1×' : '🐢 0.8×'; try { t && t.setRate(rate); } catch (_) {} };
+$('rate').onclick = () => { rate = rate === 1 ? .8 : 1; $('rate').textContent = rate === 1 ? '1×' : '🐢 0.8×'; try { t && t.setRate(rate); } catch (_) {} if (cur) cur.playbackRate = rate; };
 
 // ---------- Claude ----------
 const PROMPT = `Eres Sofía, una chica de Madrid simpática que chatea por mensajes de voz con un chico marroquí que habla darija y está aprendiendo español (nivel principiante).
@@ -198,9 +221,10 @@ async function ask() {
   msgs.push({ who: 'her', es: String(r.es || ''), dr: String(r.dr || ''), drAr: String(r.dr_ar || ''), fix: String(r.fix || ''), time: now() });
   save(); render(); play(msgs.length - 1);
 }
-function sendMine(text, voice, secs) {
+function sendMine(text, voice, secs, url) {
   text = text.trim(); if (!text || busy) return;
-  msgs.push({ who: 'me', text, voice, secs, time: now() }); save(); render(); ask();
+  const aid = url ? String(Date.now()) : undefined; if (url) recs[aid] = url;
+  msgs.push({ who: 'me', text, voice, secs, aid, time: now() }); save(); render(); ask();
 }
 
 // ---------- composer ----------
@@ -221,20 +245,41 @@ $('go').addEventListener('click', () => {
   heard = ''; $('live').textContent = 'Te escucho…';
   const opts = lang ? { language: lang } : {};
   d.start(opts).catch(e => {
-    stopUi();
+    stopUi(); stopRecorder();
     if (e && e.code === 'unavailable' && lang === 'ar') { lang = 'es'; $('lang').textContent = '🎙 Español'; note('La darija no está disponible para el micro: habla en español o escribe.'); }
     else if (e && e.code === 'not_granted') { note('El micro está desactivado. Puedes escribir tus mensajes.'); }
   });
   recording = true; recStart = Date.now();
+  startRecorder();
   $('field').hidden = true; $('recbar').hidden = false; setGo();
   clockTimer = setInterval(() => { $('clock').textContent = mmss((Date.now() - recStart) / 1000); }, 250);
 });
+// real recording of the viewer's own voice, next to dictation
+function startRecorder() {
+  recChunks = []; recorder = null;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return;
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(s => {
+    if (!recording) { s.getTracks().forEach(x => x.stop()); return; }
+    recStream = s; recorder = new MediaRecorder(s);
+    recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.start();
+  }).catch(() => {});
+}
+function stopRecorder() {
+  const end = () => { if (recStream) recStream.getTracks().forEach(x => x.stop()); recStream = null; recorder = null; };
+  return new Promise(res => {
+    if (!recorder || recorder.state === 'inactive') { end(); return res(null); }
+    const r = recorder;
+    r.onstop = () => { const b = new Blob(recChunks, { type: r.mimeType || 'audio/webm' }); end(); res(b.size ? URL.createObjectURL(b) : null); };
+    r.stop();
+  });
+}
 function stopUi() { recording = false; clearInterval(clockTimer); $('field').hidden = false; $('recbar').hidden = true; setGo(); }
 async function finishRec(send) {
   const secs = Math.max(1, Math.round((Date.now() - recStart) / 1000));
   stopUi();
-  try { await d.stop(); } catch (_) {}
-  if (send) { if (heard.trim()) sendMine(heard, true, secs); else note('No he oído nada. Inténtalo otra vez, más cerca del micro.'); }
+  const [, url] = await Promise.all([d.stop().catch(() => {}), stopRecorder()]);
+  if (send) { if (heard.trim()) sendMine(heard, true, secs, url); else note('No he oído nada. Inténtalo otra vez, más cerca del micro.'); }
   heard = '';
 }
 $('cancel').onclick = () => finishRec(false);
@@ -254,7 +299,7 @@ if (use) {
     $('lang').hidden = false; setGo();
     d.onPartial(({ text }) => { if (recording) $('live').textContent = (heard + ' ' + text).trim() || 'Te escucho…'; });
     d.onFinal(({ text }) => { heard += text; if (recording) $('live').textContent = heard.trim(); });
-    d.onState(({ state, reason }) => { if (state === 'idle' && recording && reason && reason !== 'stopped') { stopUi(); if (heard.trim()) sendMine(heard, true, Math.max(1, Math.round((Date.now() - recStart) / 1000))); } });
+    d.onState(({ state, reason }) => { if (state === 'idle' && recording && reason && reason !== 'stopped') { const secs = Math.max(1, Math.round((Date.now() - recStart) / 1000)); stopUi(); stopRecorder().then(url => { if (heard.trim()) sendMine(heard, true, secs, url); heard = ''; }); } });
   });
 } else note('Abre esta página en claude.ai para hablar con Sofía.');
 }
